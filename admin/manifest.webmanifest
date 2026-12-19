@@ -1,0 +1,19 @@
+{
+  "id": "./index.html",
+  "name": "Agenda Madu Lash Studio",
+  "short_name": "Agenda Madu",
+  "description": "Agenda administrativa privada da Madu Lash Studio",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F0D7CE",
+  "theme_color": "#F0D7CE",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

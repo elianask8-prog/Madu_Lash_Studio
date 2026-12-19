@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#F0D7CE">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://kqbgckdoeumbhcbxknmj.supabase.co; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
+  <title>Agenda privada | Madu Lash Studio</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="../img/logo.png" type="image/png">
+</head>
+<body>
+  <main id="login-screen" class="login-shell">
+    <header class="login-brand"><img src="../img/logo.png" alt="Madu Lash Studio"><span>AGENDA PRIVADA</span></header>
+    <section class="login-panel" aria-labelledby="login-title">
+      <p class="eyebrow">ACESSO RESTRITO</p><h1 id="login-title">Agenda da Madu</h1>
+      <p class="muted">Entre com a conta administrativa autorizada.</p>
+      <form id="login-form" autocomplete="on">
+        <label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="username" required maxlength="254">
+        <label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+        <button class="primary full" type="submit">Entrar</button>
+      </form><p id="login-message" class="message" role="status" aria-live="polite"></p>
+    </section><footer>Área exclusiva da administradora · Madu Lash Studio</footer>
+  </main>
+
+  <div id="app" class="app-shell" hidden>
+    <aside class="sidebar" aria-label="Navegação principal">
+      <a class="brand" href="#agenda"><img src="../img/logo.png" alt="Madu Lash Studio"><span>STUDIO</span></a>
+      <nav id="navigation">
+        <button data-page="agenda" class="nav-item active">◷ <span>Agenda</span></button>
+        <button data-page="clientes" class="nav-item">♡ <span>Clientes</span></button>
+        <button data-page="procedimentos" class="nav-item">✳ <span>Procedimentos</span></button>
+        <button data-page="financeiro" class="nav-item">R$ <span>Financeiro</span></button>
+        <button data-page="configuracoes" class="nav-item">⚙ <span>Configurações</span></button>
+      </nav>
+      <div class="sidebar-bottom"><span class="admin-label">Conta administrativa</span><button id="logout" class="quiet">Sair da agenda</button></div>
+    </aside>
+    <main class="workspace">
+      <header class="topbar"><div><p class="eyebrow">MADU LASH STUDIO</p><h1 id="page-title">Agenda</h1></div><button id="quick-add" class="primary">＋ Novo atendimento</button></header>
+      <p id="app-message" class="app-message" role="status" aria-live="polite"></p>
+      <section id="page-agenda" class="page">
+        <div class="calendar-toolbar">
+          <div class="date-navigation"><button id="previous" class="icon-button" aria-label="Período anterior">‹</button><button id="today" class="secondary">Hoje</button><button id="next" class="icon-button" aria-label="Próximo período">›</button><h2 id="calendar-title"></h2></div>
+          <div class="calendar-controls"><input id="date-picker" type="date" aria-label="Selecionar data"><div class="view-switch" role="group" aria-label="Visualização"><button data-view="month" class="selected">Mês</button><button data-view="week">Semana</button><button data-view="day">Dia</button></div></div>
+        </div>
+        <div id="calendar" class="calendar" aria-live="polite"></div>
+        <div class="calendar-legend"><span class="dot"></span>Atendimento <span class="block-dot"></span>Bloqueio de horário</div>
+      </section>
+      <section id="page-clientes" class="page" hidden><div class="section-toolbar"><input id="client-search" type="search" placeholder="Buscar cliente por nome ou telefone" aria-label="Buscar cliente"><button id="new-client" class="primary">＋ Novo cliente</button></div><div id="clients-list" class="card-list"></div><div id="client-history" class="history-card" hidden></div></section>
+      <section id="page-procedimentos" class="page" hidden><div class="section-toolbar"><p class="muted">Valores e durações usados como padrão nos atendimentos.</p><button id="new-procedure" class="primary">＋ Novo procedimento</button></div><div id="procedures-list" class="card-list"></div></section>
+      <section id="page-financeiro" class="page" hidden><div class="finance-toolbar"><input id="finance-date" type="date" aria-label="Data de referência"><div class="view-switch" role="group" aria-label="Período financeiro"><button data-period="day" class="selected">Dia</button><button data-period="week">Semana</button><button data-period="month">Mês</button></div></div><div id="finance-summary" class="metrics"></div><h2 class="subheading">Atendimentos do período</h2><div id="finance-list" class="card-list"></div></section>
+      <section id="page-configuracoes" class="page" hidden><article class="settings-card"><p class="eyebrow">FUSO HORÁRIO</p><h2>America/Sao_Paulo</h2><p class="muted">Os horários da agenda são exibidos no horário de Brasília.</p><p class="eyebrow">SEGURANÇA</p><p class="muted">Acesso protegido pela conta autorizada no Supabase. Os dados ficam no banco seguro e não são salvos offline neste dispositivo.</p><button id="settings-logout" class="secondary">Encerrar sessão</button></article></section>
+    </main>
+  </div>
+
+  <dialog id="entry-dialog" class="dialog"><form id="entry-form" method="dialog"><div class="dialog-heading"><div><p class="eyebrow">AGENDA</p><h2 id="entry-heading">Novo atendimento</h2></div><button type="button" class="icon-button close-dialog" aria-label="Fechar">×</button></div>
+    <input name="id" type="hidden"><input name="kind" type="hidden" value="appointment">
+    <div class="form-grid"><label>Tipo<select name="entry_kind"><option value="appointment">Atendimento</option><option value="block">Bloqueio de horário</option></select></label>
+    <label class="appointment-only">Cliente<select name="client_id" id="entry-client"></select></label>
+    <label class="new-client-fields">Nome do cliente<input name="client_name" maxlength="120" autocomplete="off"></label>
+    <label class="new-client-fields">Telefone<input name="client_phone" type="tel" maxlength="24" autocomplete="off"></label>
+    <label class="appointment-only">Procedimento<select name="procedure_id" id="entry-procedure"></select></label>
+    <label class="block-only">Motivo do bloqueio<input name="block_title" maxlength="160" placeholder="Almoço, compromisso, folga…"></label>
+    <label>Data<input name="date" type="date" required></label><label>Início<input name="start" type="time" required></label>
+    <label>Duração (minutos)<input name="duration" type="number" min="5" max="720" step="5" value="60" required></label><label>Fim calculado<input name="end_display" type="text" readonly></label>
+    <label class="appointment-only">Valor (R$)<input name="amount" type="number" min="0" max="1000000" step="0.01" value="0" required></label>
+    <label class="appointment-only">Status<select name="status"><option value="scheduled">Agendado</option><option value="confirmed">Confirmado</option><option value="completed">Realizado</option><option value="no_show">Não compareceu</option></select></label>
+    <label class="appointment-only">Pagamento<select name="paid"><option value="false">Pendente</option><option value="true">Recebido</option></select></label>
+    <label class="appointment-only full-field">Observações<textarea name="notes" rows="3" maxlength="3000"></textarea></label></div>
+    <p class="form-error" role="alert"></p><div class="dialog-actions"><button id="mark-cancelled" type="button" class="danger-quiet" hidden>Cancelar atendimento</button><button id="delete-entry" type="button" class="danger-quiet" hidden>Excluir</button><span></span><button type="button" class="secondary close-dialog">Fechar</button><button type="submit" class="primary">Salvar</button></div>
+  </form></dialog>
+
+  <dialog id="client-dialog" class="dialog"><form id="client-form" method="dialog"><div class="dialog-heading"><div><p class="eyebrow">CLIENTES</p><h2 id="client-heading">Novo cliente</h2></div><button type="button" class="icon-button close-dialog" aria-label="Fechar">×</button></div><input name="id" type="hidden"><label>Nome<input name="name" required maxlength="120"></label><label>Telefone<input name="phone" type="tel" maxlength="24"></label><label>Observações<textarea name="notes" rows="3" maxlength="2000"></textarea></label><p class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary close-dialog">Fechar</button><button type="submit" class="primary">Salvar</button></div></form></dialog>
+  <dialog id="procedure-dialog" class="dialog"><form id="procedure-form" method="dialog"><div class="dialog-heading"><div><p class="eyebrow">PROCEDIMENTOS</p><h2 id="procedure-heading">Novo procedimento</h2></div><button type="button" class="icon-button close-dialog" aria-label="Fechar">×</button></div><input name="id" type="hidden"><label>Nome<input name="name" required maxlength="100"></label><div class="form-grid"><label>Preço (R$)<input name="price" type="number" min="0" max="1000000" step="0.01" required></label><label>Duração (minutos)<input name="duration" type="number" min="5" max="720" step="5" required></label></div><label>Cor do calendário<input name="color" type="color" value="#C07E83"></label><p class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="secondary close-dialog">Fechar</button><button type="submit" class="primary">Salvar</button></div></form></dialog>
+
+  <script src="./config.js"></script><script src="./app.js" defer></script>
+</body></html>
