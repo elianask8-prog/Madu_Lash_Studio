@@ -923,6 +923,31 @@
       }
     }
   </style>
+
+  <style>
+  .footer-acesso {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .acesso-admin {
+    color: #b7a080;
+    font-size: 10px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    text-decoration: none;
+    transition: color 0.3s ease;
+  }
+
+  .acesso-admin:hover,
+  .acesso-admin:focus-visible {
+    color: #f0ebe3;
+    text-decoration: underline;
+  }
+</style>
+  
 </head>
 
 <body>
@@ -1140,9 +1165,18 @@
     </section>
   </main>
 
-  <footer><img class="footer-logo" src="img/logo.png" alt="Madu Lash Studio"><span>@madulashstudio</span><span>Extensão
-      de
-      cílios e Sobrancelhas · Maria Eduarda</span></footer>
+  <footer>
+  <img class="footer-logo" src="img/logo.png" alt="Madu Lash Studio">
+
+  <div class="footer-acesso">
+    <span>@madulashstudio</span>
+    <a href="./admin/" class="acesso-admin">
+      Área administrativa
+    </a>
+  </div>
+
+  <span>Extensão de Cílios e Sobrancelhas · Maria Eduarda</span>
+</footer>
 
   <button class="back-top" id="backTop" aria-label="Voltar ao topo">
     ↑
