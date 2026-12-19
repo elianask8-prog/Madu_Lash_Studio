@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "madu-admin-shell-v1";
+const CACHE_NAME = "madu-admin-shell-v2";
 const STATIC_PATHS = [
   "./",
   "./index.html",
@@ -8,7 +8,7 @@ const STATIC_PATHS = [
   "./app.js",
   "./manifest.webmanifest",
   "./icon.svg",
-  "../img/logo.png"
+  "./logo.png"
 ];
 
 self.addEventListener("install", event => {
