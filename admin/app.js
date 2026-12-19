@@ -89,7 +89,13 @@
       const error = parseJson(text);
       if (error?.code === "23P01") throw new Error("Este horário conflita com outro atendimento ou bloqueio.");
       if (error?.code === "23505" || error?.code === "23503" || error?.code === "23514") throw new Error("Os dados não passaram pela validação. Confira os campos.");
-      throw new Error("Não foi possível concluir a operação. Tente novamente.");
+      const resource = path.split("?")[0];
+      const code = /^(?:PGRST\d{3}|[0-9A-Z]{5})$/.test(error?.code || "") ? error.code : response.status;
+      const detail = `(${resource}, ${code})`;
+      if (["PGRST205", "PGRST202", "PGRST204", "42P01", "42703", "42883"].includes(code))
+        throw new Error(`Recurso indisponível ${detail}. Confira as migrações do Bloco 05 e o esquema da API.`);
+      if (response.status === 403 || code === "42501") throw new Error(`Acesso negado ${detail}. Confira as permissões da conta.`);
+      throw new Error(`Falha na operação ${detail}. Tente novamente.`);
     }
     return text ? parseJson(text) : null;
   }
@@ -143,11 +149,11 @@
     const query = new URLSearchParams({ select: "*", starts_at: `lt.${localISO(end)}`, ends_at: `gt.${localISO(start)}`, order: "starts_at.asc" });
     return (await api(`calendar_entries?${query}`)) || [];
   }
-  async function loadReferenceData() {
-    const [clients, procedures] = await Promise.all([
-      api("clients?select=*&order=name.asc"), api("procedures?select=*&order=name.asc")
-    ]);
-    state.clients = clients || []; state.procedures = procedures || [];
+  async function loadClients() {
+    state.clients = await api("clients?select=*&order=name.asc") || [];
+  }
+  async function loadProcedures() {
+    state.procedures = await api("procedures?select=*&order=name.asc") || [];
   }
   async function openPage(page) {
     const epoch = state.authEpoch;
@@ -156,16 +162,25 @@
     $("#page-title").textContent = ({ agenda: "Agenda", clientes: "Clientes", procedimentos: "Procedimentos", financeiro: "Financeiro", configuracoes: "Configurações" })[page];
     $("#quick-add").hidden = page !== "agenda";
     try {
-      await loadReferenceData();
-      if (epoch !== state.authEpoch || !state.session) return;
-      if (page === "configuracoes") await loadSettings(); else if (!state.templates.length) await loadSettings();
-      if (page === "agenda") { const [a, b] = rangeForView(); state.entries = await loadEntries(a, b); renderCalendar(); }
+      if (page === "clientes") await loadClients();
+      if (page === "procedimentos") await loadProcedures();
+      if (page === "agenda" || page === "financeiro") await Promise.all([loadClients(), loadProcedures()]);
+      if (epoch !== state.authEpoch || !state.session || state.page !== page) return;
+      if (page === "configuracoes") await loadSettings();
+      if (page === "agenda") {
+        const [a, b] = rangeForView();
+        state.entries = await loadEntries(a, b);
+        if (state.page !== page) return;
+        renderCalendar();
+        if (!state.templates.length) await loadSettings();
+      }
       if (page === "clientes") renderClients();
       if (page === "procedimentos") renderProcedures();
       if (page === "financeiro") await loadFinance();
-      if (page === "agenda") await checkPendingClosing();
+      if (state.page !== page) return;
       showMessage($("#app-message"), "");
-    } catch (err) { showMessage($("#app-message"), err.message || "Não foi possível carregar os dados.", true); }
+      if (page === "agenda") await checkPendingClosing();
+    } catch (err) { if (state.page === page) showMessage($("#app-message"), err.message || "Não foi possível carregar os dados.", true); }
   }
   $("#navigation").addEventListener("click", e => { const button = e.target.closest("[data-page]"); if (button) openPage(button.dataset.page); });
   $("#logout").addEventListener("click", logout); $("#settings-logout").addEventListener("click", logout);
@@ -174,7 +189,8 @@
     const [settings, templates] = await Promise.all([
       api("agenda_settings?select=*&id=eq.true"), api("message_templates?select=*&order=is_default.desc,label.asc")
     ]);
-    state.settings = settings?.[0] || state.settings; state.templates = templates || [];
+    if (!settings?.[0]) throw new Error("Configurações indisponíveis. Confira o registro inicial e a política de acesso.");
+    state.settings = settings[0]; state.templates = templates || [];
     $("#closing-time").value = state.settings.closing_time; $("#establishment-name").value = state.settings.establishment_name;
     renderTemplates();
   }
@@ -188,7 +204,7 @@
     });
   }
   const settingsForm=$("#settings-form");
-  settingsForm.addEventListener("submit",async e=>{e.preventDefault();clearErr(settingsForm);try{const f=settingsForm.elements;const body={closing_time:f.closing_time.value,establishment_name:f.establishment_name.value.trim(),updated_at:new Date().toISOString()};if(!body.closing_time||!body.establishment_name)throw new Error("Preencha o horário e o nome do estabelecimento.");await api("agenda_settings?id=eq.true",{method:"PATCH",body,prefer:"return=minimal"});state.settings={...state.settings,...body};showMessage($("#app-message"),"Configurações salvas.");await checkPendingClosing();}catch(err){showErr(settingsForm,err.message);}});
+  settingsForm.addEventListener("submit",async e=>{e.preventDefault();clearErr(settingsForm);try{const f=settingsForm.elements;const body={closing_time:f.closing_time.value,establishment_name:f.establishment_name.value.trim(),updated_at:new Date().toISOString()};if(!body.closing_time||!body.establishment_name)throw new Error("Preencha o horário e o nome do estabelecimento.");const saved=await api("agenda_settings?id=eq.true",{method:"PATCH",body,prefer:"return=representation"});if(!saved?.[0])throw new Error("Nenhuma configuração atualizada. Confira as permissões.");state.settings=saved[0];showMessage($("#app-message"),"Configurações salvas.");await checkPendingClosing();}catch(err){showErr(settingsForm,err.message);}});
 
   const templateDialog=$("#template-dialog"), templateForm=$("#template-form");
   function editTemplate(template){templateForm.reset();templateForm.elements.id.value=template?.id||"";templateForm.elements.label.value=template?.label||"";templateForm.elements.body.value=template?.body||"";templateForm.dataset.default=String(Boolean(template?.is_default));$("#template-heading").textContent=template?"Editar modelo":"Novo modelo";$("#delete-template").hidden=!template||template.is_default;clearErr(templateForm);templateDialog.showModal();}
@@ -380,8 +396,8 @@
   const clientDialog = $("#client-dialog"), clientForm = $("#client-form");
   function editClient(c) { clientForm.reset(); clientForm.elements.id.value = c?.id || ""; clientForm.elements.name.value = c?.name || ""; clientForm.elements.phone.value = c?.phone || ""; clientForm.elements.notes.value = c?.notes || ""; $("#client-heading").textContent = c ? "Editar cliente" : "Novo cliente"; clearErr(clientForm); clientDialog.showModal(); }
   $("#new-client").addEventListener("click", () => editClient());
-  clientForm.addEventListener("submit", async e => { e.preventDefault(); clearErr(clientForm); const f=clientForm.elements; try { const rawPhone=f.phone.value.trim(),body={ name:f.name.value.trim(), phone:rawPhone?normalizePhone(rawPhone):null, notes:f.notes.value.trim()||null, active:true }; if (!body.name) throw new Error("Informe o nome."); if(f.id.value) await api(`clients?id=eq.${encodeURIComponent(f.id.value)}`,{method:"PATCH",body,prefer:"return=minimal"}); else await api("clients",{method:"POST",body,prefer:"return=minimal"}); clientDialog.close(); await loadReferenceData(); renderClients(); } catch(err) { showErr(clientForm,err.message); } });
-  async function archiveClient(c) { if (!confirm(`Arquivar ${c.name}? O histórico de atendimentos será preservado.`)) return; try { await api(`clients?id=eq.${encodeURIComponent(c.id)}`,{method:"PATCH",body:{active:false},prefer:"return=minimal"}); await loadReferenceData(); renderClients(); $("#client-history").hidden=true; } catch(err) { showMessage($("#app-message"),err.message,true); } }
+  clientForm.addEventListener("submit", async e => { e.preventDefault(); clearErr(clientForm); const f=clientForm.elements; try { const rawPhone=f.phone.value.trim(),body={ name:f.name.value.trim(), phone:rawPhone?normalizePhone(rawPhone):null, notes:f.notes.value.trim()||null, active:true }; if (!body.name) throw new Error("Informe o nome."); if(f.id.value) await api(`clients?id=eq.${encodeURIComponent(f.id.value)}`,{method:"PATCH",body,prefer:"return=minimal"}); else await api("clients",{method:"POST",body,prefer:"return=minimal"}); clientDialog.close(); await loadClients(); renderClients(); } catch(err) { showErr(clientForm,err.message); } });
+  async function archiveClient(c) { if (!confirm(`Arquivar ${c.name}? O histórico de atendimentos será preservado.`)) return; try { await api(`clients?id=eq.${encodeURIComponent(c.id)}`,{method:"PATCH",body:{active:false},prefer:"return=minimal"}); await loadClients(); renderClients(); $("#client-history").hidden=true; } catch(err) { showMessage($("#app-message"),err.message,true); } }
   async function showHistory(c) {
     try {
       const query=new URLSearchParams({select:"*",client_id:`eq.${c.id}`,order:"starts_at.desc"}); const items=await api(`calendar_entries?${query}`)||[]; const box=$("#client-history"); box.replaceChildren(); box.hidden=false; textNode(box,"h2",`Histórico · ${c.name}`,"subheading");
@@ -397,13 +413,22 @@
   const procedureDialog=$("#procedure-dialog"), procedureForm=$("#procedure-form");
   function editProcedure(p){procedureForm.reset();procedureForm.dataset.active=p?String(Boolean(p.active)):"true";procedureForm.elements.id.value=p?.id||"";procedureForm.elements.name.value=p?.name||"";procedureForm.elements.price.value=p?(p.price_cents/100).toFixed(2):"";procedureForm.elements.duration.value=p?.duration_minutes||60;procedureForm.elements.color.value=p?.color||"#C07E83";$("#procedure-heading").textContent=p?"Editar procedimento":"Novo procedimento";clearErr(procedureForm);procedureDialog.showModal();}
   $("#new-procedure").addEventListener("click",()=>editProcedure());
-  procedureForm.addEventListener("submit",async e=>{e.preventDefault();clearErr(procedureForm);const f=procedureForm.elements,duration=Number(f.duration.value);try{if(!Number.isInteger(duration)||duration<5||duration>720)throw new Error("Duração deve ser de 5 a 720 minutos.");const body={name:f.name.value.trim(),price_cents:centsFromInput(f.price.value),duration_minutes:duration,color:f.color.value,active:procedureForm.dataset.active!=="false"};if(!body.name)throw new Error("Informe o nome do procedimento.");if(f.id.value)await api(`procedures?id=eq.${encodeURIComponent(f.id.value)}`,{method:"PATCH",body,prefer:"return=minimal"});else await api("procedures",{method:"POST",body,prefer:"return=minimal"});procedureDialog.close();await loadReferenceData();renderProcedures();}catch(err){showErr(procedureForm,err.message);}});
-  async function archiveProcedure(p){if(!confirm(`Arquivar ${p.name}? Os atendimentos existentes serão preservados.`))return;try{await api(`procedures?id=eq.${encodeURIComponent(p.id)}`,{method:"PATCH",body:{active:false},prefer:"return=minimal"});await loadReferenceData();renderProcedures();}catch(err){showMessage($("#app-message"),err.message,true);}}
+  procedureForm.addEventListener("submit",async e=>{e.preventDefault();clearErr(procedureForm);const f=procedureForm.elements,duration=Number(f.duration.value);try{if(!Number.isInteger(duration)||duration<5||duration>720)throw new Error("Duração deve ser de 5 a 720 minutos.");const body={name:f.name.value.trim(),price_cents:centsFromInput(f.price.value),duration_minutes:duration,color:f.color.value,active:procedureForm.dataset.active!=="false"};if(!body.name)throw new Error("Informe o nome do procedimento.");if(f.id.value)await api(`procedures?id=eq.${encodeURIComponent(f.id.value)}`,{method:"PATCH",body,prefer:"return=minimal"});else await api("procedures",{method:"POST",body,prefer:"return=minimal"});procedureDialog.close();await loadProcedures();renderProcedures();}catch(err){showErr(procedureForm,err.message);}});
+  async function archiveProcedure(p){if(!confirm(`Arquivar ${p.name}? Os atendimentos existentes serão preservados.`))return;try{await api(`procedures?id=eq.${encodeURIComponent(p.id)}`,{method:"PATCH",body:{active:false},prefer:"return=minimal"});await loadProcedures();renderProcedures();}catch(err){showMessage($("#app-message"),err.message,true);}}
 
   function financeRange() { const d= $("#finance-date").value || state.date; if(state.financePeriod==="day")return[d,addDays(d,1)];if(state.financePeriod==="week"){const s=startOfWeek(d);return[s,addDays(s,7)];}const y=+d.slice(0,4),m=+d.slice(5,7),s=`${y}-${String(m).padStart(2,"0")}-01`,end=new Date(y,m,1);return[s,`${end.getFullYear()}-${String(end.getMonth()+1).padStart(2,"0")}-01`]; }
-  async function loadFinance(){if(!$("#finance-date").value)$("#finance-date").value=state.date;const [a,b]=financeRange(),from=encodeURIComponent(localISO(a)),to=encodeURIComponent(localISO(b));state.financeEntries=await loadEntries(a,b);const ids=state.financeEntries.filter(x=>x.kind==="appointment").map(x=>x.id),periodPayments=await api(`appointment_payments?select=amount_cents&received_at=gte.${from}&received_at=lt.${to}&received_at_is_estimated=eq.false`)||[],legacyPayments=await api("appointment_payments?select=amount_cents&received_at_is_estimated=eq.true")||[];state.financePayments=ids.length?((await api(`appointment_payments?select=entry_id,amount_cents,method,received_at,received_at_is_estimated&entry_id=in.(${ids.join(",")})`))||[]):[];state.financeReceivedCents=periodPayments.reduce((n,p)=>n+p.amount_cents,0);state.financeLegacyCents=legacyPayments.reduce((n,p)=>n+p.amount_cents,0);renderFinance();}
+  async function loadFinance(){$("#finance-summary").replaceChildren();$("#finance-list").replaceChildren();if(!$("#finance-date").value)$("#finance-date").value=state.date;const [a,b]=financeRange(),from=encodeURIComponent(localISO(a)),to=encodeURIComponent(localISO(b));state.financeEntries=await loadEntries(a,b);const ids=state.financeEntries.filter(x=>x.kind==="appointment").map(x=>x.id),periodPayments=await api(`appointment_payments?select=amount_cents&received_at=gte.${from}&received_at=lt.${to}&received_at_is_estimated=eq.false`)||[],legacyPayments=await api("appointment_payments?select=amount_cents&received_at_is_estimated=eq.true")||[];state.financePayments=ids.length?((await api(`appointment_payments?select=entry_id,amount_cents,method,received_at,received_at_is_estimated&entry_id=in.(${ids.join(",")})`))||[]):[];state.financeReceivedCents=periodPayments.reduce((n,p)=>n+p.amount_cents,0);state.financeLegacyCents=legacyPayments.reduce((n,p)=>n+p.amount_cents,0);renderFinance();}
   function renderFinance(){const [periodStart,periodEnd]=financeRange();const valid=state.financeEntries.filter(e=>e.kind==="appointment"&&e.status!=="cancelled"&&localDate(e.starts_at)>=periodStart&&localDate(e.starts_at)<periodEnd),done=valid.filter(e=>e.status==="completed"),paymentsById=new Map();state.financePayments.forEach(p=>paymentsById.set(p.entry_id,(paymentsById.get(p.entry_id)||0)+p.amount_cents));const received=state.financeReceivedCents,pending=done.reduce((n,e)=>n+Math.max(0,e.amount_cents-(e.discount_cents||0)-(paymentsById.get(e.id)||0)),0),billed=done.reduce((n,e)=>n+Math.max(0,e.amount_cents-(e.discount_cents||0)),0);const metrics=$("#finance-summary");metrics.replaceChildren();[["Atendimentos realizados",String(done.length)],["Recebido no período (data conhecida)",fmtCurrency(received)],["Legado sem data conhecida",fmtCurrency(state.financeLegacyCents)],["Valores pendentes",fmtCurrency(pending)],["Faturamento realizado",fmtCurrency(billed)]].forEach(([label,value])=>{const card=document.createElement("div");card.className="metric";textNode(card,"span",label);textNode(card,"strong",value);metrics.append(card);});const list=$("#finance-list");list.replaceChildren();valid.sort((a,b)=>a.starts_at.localeCompare(b.starts_at)).forEach(entry=>{const card=document.createElement("article");card.className="record-card";const info=document.createElement("div");textNode(info,"h3",entryLabel(entry));textNode(info,"p",`${localDate(entry.starts_at)} · ${localTime(entry.starts_at)} · ${statusLabels[entry.status]||entry.status}`);const got=paymentsById.get(entry.id)||0,due=Math.max(0,entry.amount_cents-(entry.discount_cents||0));const value=document.createElement("div");value.className="record-actions";textNode(value,"strong",entry.status==="completed"?`${fmtCurrency(due)} · recebido ${fmtCurrency(got)} · pendente ${fmtCurrency(Math.max(0,due-got))}`:fmtCurrency(entry.amount_cents));if(entry.status==="completed"&&got<due){const button=document.createElement("button");button.type="button";button.className="secondary";button.textContent="Receber";button.addEventListener("click",()=>openCompletion(entry,false));value.append(button);}card.append(info,value);list.append(card);});if(!valid.length)textNode(list,"p","Nenhum atendimento neste período.","muted");}
-  $("#finance-date").addEventListener("change",loadFinance);$$("[data-period]").forEach(b=>b.addEventListener("click",()=>{$$("[data-period]").forEach(x=>x.classList.toggle("selected",x===b));state.financePeriod=b.dataset.period;loadFinance().catch(err=>showMessage($("#app-message"),err.message,true));}));
+  async function refreshFinance() {
+    try {
+      await loadFinance();
+      if (state.page === "financeiro") showMessage($("#app-message"), "");
+    } catch (err) {
+      if (state.page === "financeiro") showMessage($("#app-message"), err.message, true);
+    }
+  }
+  $("#finance-date").addEventListener("change",refreshFinance);
+  $$("[data-period]").forEach(b=>b.addEventListener("click",()=>{$$("[data-period]").forEach(x=>x.classList.toggle("selected",x===b));state.financePeriod=b.dataset.period;refreshFinance();}));
 
   const closingDialog=$("#closing-dialog");
   async function checkPendingClosing(){if(!state.session||closingDialog.open||pendingCloseCheck)return;pendingCloseCheck=true;try{const pending=await api("rpc/agenda_pending_closings",{method:"POST",body:{}});if(pending?.length)await showClosing(pending[0].closing_date);}catch(err){showMessage($("#app-message"),`Não foi possível verificar o encerramento diário. ${err.message}`,true);}finally{pendingCloseCheck=false;}}

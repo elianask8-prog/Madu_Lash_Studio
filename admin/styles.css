@@ -18,3 +18,14 @@
 @supports (height: 100dvh) {
   .login-shell, .app-shell { min-height: 100dvh; }
 }
+#settings-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+#settings-form input { width:100%; min-width:0; padding:10px 11px; border:1px solid var(--line); border-radius:7px; background:white; font-size:16px; }
+#settings-form button { margin-top:8px; justify-self:start; }
+#settings-form input + label { margin-top:8px; }
+.settings-card,.record-card,.metric { overflow-wrap:anywhere; }
+.finance-toolbar,.date-navigation,.calendar-controls { flex-wrap:wrap; }
+@media(max-width:560px) {
+  .app-shell { grid-template-columns:minmax(0,1fr); }
+  #settings-form button { justify-self:stretch; }
+  .dialog :is(input,select,textarea),.login-panel input,.section-toolbar input { min-width:0; font-size:16px; }
+}

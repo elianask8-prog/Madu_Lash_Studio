@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "madu-admin-shell-v3";
+const CACHE_NAME = "madu-admin-shell-v4";
 const STATIC_PATHS = [
   "./",
   "./index.html",
