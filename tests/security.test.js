@@ -48,10 +48,23 @@ test('client requires HTTPS, admin authorization and scoped sessions', () => {
 
 test('PWA limits cache to static shell assets', () => {
   const sw = read('admin/sw.js');
+  const html = read('admin/index.html');
+  const manifest = JSON.parse(read('admin/manifest.webmanifest'));
   assert.match(sw, /STATIC_PATHS/);
   assert.match(sw, /url\.origin !== self\.location\.origin/);
   assert.match(sw, /allowed\.has\(url\.pathname\)/);
   assert.doesNotMatch(sw, /calendar_entries|clients\?|procedures\?|config\.js/);
+  assert.match(sw, /skipWaiting\(\)/);
+  assert.match(sw, /madu-admin-shell-v3/);
+  assert.match(html, /rel="manifest" href="\.\/manifest\.webmanifest"/);
+  assert.match(html, /apple-mobile-web-app-capable" content="yes"/);
+  assert.match(html, /rel="apple-touch-icon" sizes="180x180" href="\.\/apple-touch-icon\.png"/);
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.scope, './');
+  assert.equal(manifest.start_url, './index.html');
+  assert.ok(manifest.icons.some(icon => icon.sizes === '192x192' && icon.type === 'image/png'));
+  assert.ok(manifest.icons.some(icon => icon.sizes === '512x512' && icon.type === 'image/png'));
+  for (const icon of ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png']) assert.ok(fs.statSync(path.join(__dirname, '..', 'admin', icon)).size > 1000);
 });
 
 test('Block 05 keeps operations private and records money atomically', () => {

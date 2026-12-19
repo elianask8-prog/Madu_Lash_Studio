@@ -39,6 +39,20 @@ class ReportedChecks(list):
         report_passed("Interface: " + value)
 
 
+def assert_mobile_layout(page, surface: str, width: int) -> None:
+    page.set_viewport_size({"width": width, "height": 844})
+    dimensions = page.evaluate("({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth})")
+    if dimensions["scroll"] > dimensions["width"] + 2:
+        raise AssertionError(f"Layout móvel excedeu a largura em {surface} ({width}px).")
+
+
+def assert_mobile_dialog(page, dialog_id: str, width: int) -> None:
+    rect = page.locator(f"#{dialog_id}").evaluate("el => el.getBoundingClientRect().width")
+    available = page.evaluate("document.documentElement.clientWidth")
+    if rect > available + 2:
+        raise AssertionError(f"Diálogo {dialog_id} excedeu a tela ({width}px).")
+
+
 def brl(cents: int) -> str:
     value = f"{cents / 100:,.2f}"
     return "R$ " + value.replace(",", "X").replace(".", ",").replace("X", ".")
@@ -146,6 +160,29 @@ def run() -> int:
             page.locator("#app").wait_for(state="visible", timeout=30000)
             checks.append("autenticação da administradora de teste")
 
+            # Validate every private section and its main creation dialogs at narrow widths.
+            for width in (390, 320):
+                for page_key in ("agenda", "clientes", "procedimentos", "financeiro", "configuracoes"):
+                    page.locator(f'[data-page="{page_key}"]').click()
+                    page.locator(f"#page-{page_key}").wait_for(state="visible")
+                    assert_mobile_layout(page, page_key, width)
+                    dialog_map = {
+                        "agenda": ("#quick-add", "entry-dialog"),
+                        "clientes": ("#new-client", "client-dialog"),
+                        "procedimentos": ("#new-procedure", "procedure-dialog"),
+                        "configuracoes": ("#new-template", "template-dialog"),
+                    }
+                    if page_key in dialog_map:
+                        opener, dialog_id = dialog_map[page_key]
+                        page.locator(opener).click()
+                        page.locator(f"#{dialog_id}").wait_for(state="visible")
+                        assert_mobile_dialog(page, dialog_id, width)
+                        page.locator(f"#{dialog_id} .close-dialog").last.click()
+                        page.locator(f"#{dialog_id}").wait_for(state="hidden")
+            checks.append("responsividade das cinco áreas privadas e diálogos em 390px/320px")
+            page.set_viewport_size({"width": 1365, "height": 900})
+            page.locator('[data-page="agenda"]').click()
+
             # Cadastro de cliente e procedimento fictícios pela própria interface.
             page.locator('[data-page="clientes"]').click()
             page.locator("#new-client").click()
@@ -215,6 +252,10 @@ def run() -> int:
             form = page.locator("#entry-form")
             form.locator('[name="status"]').select_option("completed")
             form.locator('button[type="submit"]').click()
+            page.locator("#completion-dialog").wait_for(state="visible")
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert_mobile_dialog(page, "completion-dialog", 390)
+            page.set_viewport_size({"width": 1365, "height": 900})
             payment = page.locator("#completion-form")
             payment.locator(".payment-part input").fill("50.00")
             payment.locator('button[type="submit"]').click()
@@ -241,9 +282,12 @@ def run() -> int:
             page.locator("#client-history table").get_by_text(procedure_name).wait_for()
             card.get_by_role("button", name="WhatsApp").click()
             page.locator("#message-dialog").wait_for(state="visible")
+            page.set_viewport_size({"width": 320, "height": 740})
+            assert_mobile_dialog(page, "message-dialog", 320)
             if client_name not in page.locator('#message-form [name="preview"]').input_value():
                 raise AssertionError("A prévia do modelo não substituiu o nome da cliente.")
             page.locator("#message-dialog .close-dialog").last.click()
+            page.set_viewport_size({"width": 1365, "height": 900})
             checks.append("histórico e prévia WhatsApp sem envio")
 
             # Modelo e configurações são alterados pela interface e restaurados na limpeza final.
@@ -290,6 +334,9 @@ def run() -> int:
             form.locator('[name="start"]').fill("14:00")
             form.locator('button[type="submit"]').click()
             page.locator("#closing-dialog").wait_for(state="visible", timeout=15000)
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert_mobile_layout(page, "fechamento diário", 390)
+            assert_mobile_dialog(page, "closing-dialog", 390)
             page.get_by_role("button", name="Revisar atendimento").click()
             form = page.locator("#entry-form")
             form.locator('[name="status"]').select_option("no_show")

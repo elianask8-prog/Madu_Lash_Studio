@@ -5,3 +5,16 @@
 
 .dialog{overflow-y:auto}
 #closing-content{max-height:55vh;overflow-y:auto}
+
+@supports (padding: max(0px)) {
+  .login-shell { padding-top: max(22px, env(safe-area-inset-top)); }
+  @media (max-width: 850px) {
+    .app-shell { padding-bottom: calc(67px + env(safe-area-inset-bottom)); }
+    .sidebar { height: calc(62px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); }
+    .workspace { padding-top: calc(18px + env(safe-area-inset-top)); }
+  }
+}
+
+@supports (height: 100dvh) {
+  .login-shell, .app-shell { min-height: 100dvh; }
+}
