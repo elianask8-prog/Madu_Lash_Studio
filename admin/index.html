@@ -68,6 +68,26 @@
     <label class="new-client-fields">Nome do cliente<input name="client_name" maxlength="120" autocomplete="off"></label>
     <label class="new-client-fields">Telefone<input name="client_phone" type="tel" maxlength="24" autocomplete="off"></label>
     <label class="appointment-only">Procedimento<select name="procedure_id" id="entry-procedure"></select></label>
+
+<section id="appointment-procedures"
+         class="appointment-only full-field v11-panel"
+         hidden>
+
+    <h3>Procedimentos do atendimento</h3>
+
+    <div id="procedure-items"></div>
+
+    <button id="add-procedure-item"
+            type="button"
+            class="secondary">
+        + Adicionar procedimento
+    </button>
+
+    <p id="procedure-items-total"
+       class="muted"
+       aria-live="polite"></p>
+
+</section>
     <label class="block-only">Motivo do bloqueio<input name="block_title" maxlength="160" placeholder="Almoço, compromisso, folga…"></label>
     <label>Data<input name="date" type="date" required></label><label>Início<input name="start" type="time" required></label>
     <label>Duração (minutos)<input name="duration" type="number" min="5" max="720" step="5" value="60" required></label><label>Fim calculado<input name="end_display" type="text" readonly></label>

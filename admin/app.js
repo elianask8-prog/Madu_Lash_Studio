@@ -87,6 +87,7 @@
     if (epoch !== state.authEpoch || !state.session) throw new Error("Sessão encerrada.");
     if (!response.ok) {
       const error = parseJson(text);
+      if (error?.code === "40001") throw new Error("Este registro foi alterado. Recarregue os dados antes de tentar novamente.");
       if (error?.code === "23P01") throw new Error("Este horário conflita com outro atendimento ou bloqueio.");
       if (error?.code === "23505" || error?.code === "23503" || error?.code === "23514") throw new Error("Os dados não passaram pela validação. Confira os campos.");
       const resource = path.split("?")[0];
@@ -100,6 +101,7 @@
     return text ? parseJson(text) : null;
   }
   function logout() {
+    v11Booking = null;
     const token = state.session?.access_token;
     state.authEpoch++;
     refreshInFlight = null;
@@ -209,7 +211,7 @@
   const templateDialog=$("#template-dialog"), templateForm=$("#template-form");
   function editTemplate(template){templateForm.reset();templateForm.elements.id.value=template?.id||"";templateForm.elements.label.value=template?.label||"";templateForm.elements.body.value=template?.body||"";templateForm.dataset.default=String(Boolean(template?.is_default));$("#template-heading").textContent=template?"Editar modelo":"Novo modelo";$("#delete-template").hidden=!template||template.is_default;clearErr(templateForm);templateDialog.showModal();}
   $("#new-template").addEventListener("click",()=>editTemplate());
-  templateForm.addEventListener("submit",async e=>{e.preventDefault();clearErr(templateForm);try{const f=templateForm.elements;const label=f.label.value.trim(),bodyText=f.body.value.trim();if(!label||!bodyText)throw new Error("Informe o nome e o texto do modelo.");const id=f.id.value||`custom_${crypto.randomUUID().replaceAll("-","").slice(0,24)}`;const body={id,label,body:bodyText,is_default:templateForm.dataset.default==="true",updated_at:new Date().toISOString()};if(f.id.value)await api(`message_templates?id=eq.${encodeURIComponent(id)}`,{method:"PATCH",body,prefer:"return=minimal"});else await api("message_templates",{method:"POST",body,prefer:"return=minimal"});templateDialog.close();await loadSettings();}catch(err){showErr(templateForm,err.message);}});
+  templateForm.addEventListener("submit",async e=>{e.preventDefault();clearErr(templateForm);try{const f=templateForm.elements;const label=f.label.value.trim(),bodyText=f.body.value.trim();if(!label||!bodyText)throw new Error("Informe o nome e o texto do modelo.");const id=f.id.value||`custom_${crypto.randomUUID().replaceAll("-","").slice(0,24)}`;const body={id,label,body:bodyText,is_default:templateForm.dataset.default==="true",updated_at:new Date().toISOString()};if(f.id.value)await api(`message_templates?id=eq.${encodeURIComponent(id)}`,{method:"PATCH",body:{label,body:bodyText,updated_at:body.updated_at},prefer:"return=minimal"});else await api("message_templates",{method:"POST",body,prefer:"return=minimal"});templateDialog.close();await loadSettings();}catch(err){showErr(templateForm,err.message);}});
   $("#delete-template").addEventListener("click",async()=>{const id=templateForm.elements.id.value;if(!id||templateForm.dataset.default==="true")return;if(!confirm("Excluir este modelo personalizado?"))return;try{await api(`message_templates?id=eq.${encodeURIComponent(id)}`,{method:"DELETE",prefer:"return=minimal"});templateDialog.close();await loadSettings();}catch(err){showErr(templateForm,err.message);}});
 
   function normalizePhone(value){let digits=String(value||"").replace(/\D/g,"");if(digits.startsWith("00"))digits=digits.slice(2);if(digits.length===10||digits.length===11)digits=`55${digits}`;if(!/^55[1-9][0-9][2-9][0-9]{7,8}$/.test(digits))throw new Error("Telefone inválido. Confira o DDD e o número com WhatsApp.");return digits;}
@@ -310,6 +312,294 @@
   $$("[data-view]").forEach(b => b.addEventListener("click", () => { state.view = b.dataset.view; refreshCalendar(); }));
 
   const entryDialog = $("#entry-dialog"), entryForm = $("#entry-form");
+  let v11EntryEpoch = 0;
+  let v11EntryReady = false;
+  let v11Booking = null;
+  let v11Saving = false;
+  let v11Drafts = [];
+  let v11Correction = null;
+  let v11CorrectionRequest = null;
+  let v11EditedEntry = null;
+  const batchPanel = document.createElement("section");
+  batchPanel.className = "v11-panel";
+  batchPanel.hidden = true;
+  const batchList = document.createElement("div");
+  const batchAdd = document.createElement("button");
+  batchAdd.type = "button"; batchAdd.className = "secondary";
+  batchAdd.textContent = "+ Guardar horário e adicionar outro";
+  batchPanel.append(batchList, batchAdd);
+  $(".form-error", entryForm).before(batchPanel);
+  const correctionPanel = document.createElement("section");
+  correctionPanel.className = "v11-panel"; correctionPanel.hidden = true;
+  const reasonLabel = document.createElement("label");
+  reasonLabel.textContent = "Justificativa da correção";
+  const correctionReason = document.createElement("textarea");
+  correctionReason.maxLength = 1000; reasonLabel.append(correctionReason);
+  const discountLabel = document.createElement("label");
+  discountLabel.textContent = "Desconto corrigido (R$)";
+  const correctionDiscount = document.createElement("input");
+  correctionDiscount.type = "number"; correctionDiscount.min = "0"; correctionDiscount.step = "0.01";
+  discountLabel.append(correctionDiscount);
+  const correctionInfo = document.createElement("p");
+  correctionPanel.append(correctionInfo, reasonLabel, discountLabel);
+  batchPanel.after(correctionPanel);
+  function v11Draft() {
+    const f = entryForm.elements;
+    if (!f.date.value || !/^\d{2}:\d{2}$/.test(f.start.value)) throw new Error("Confira data e horário.");
+    return {starts_at:localISO(f.date.value,f.start.value),selection:v11ProcedureSelection(),...v11ProcedureTotals(),notes:f.notes.value.trim()||null};
+  }
+  function v11RenderBatch() {
+    batchList.replaceChildren();
+    v11Drafts.forEach((draft,index) => {
+      const row = document.createElement("p");
+      row.textContent = `${localDate(draft.starts_at)} às ${localTime(draft.starts_at)} · ${draft.duration_minutes} min · ${fmtCurrency(draft.amount_cents)} `;
+      const remove = document.createElement("button"); remove.type="button"; remove.className="danger-quiet"; remove.textContent="Remover";
+      remove.addEventListener("click",()=>{if(v11Saving||v11Booking)return;v11Drafts.splice(index,1);v11RenderBatch();});
+      row.append(remove); batchList.append(row);
+    });
+    batchAdd.disabled = v11Drafts.length >= 19 || Boolean(v11Booking);
+    entryForm.elements.entry_kind.disabled = v11Drafts.length > 0 || Boolean(v11EditedEntry);
+  }
+  batchAdd.addEventListener("click",()=>{
+    if(v11Saving||v11Booking||!v11EntryReady||v11EditedEntry||entryForm.elements.entry_kind.value!=="appointment"||v11Drafts.length>=19)return;
+    try {
+      v11Drafts.push(v11Draft());
+      v11ResetProcedures(); entryForm.elements.notes.value="";
+      v11RenderBatch(); clearErr(entryForm);
+    } catch(err){showErr(entryForm,err.message);}
+  });
+  function v11ResetExtras() {
+    v11Drafts=[]; v11Correction=null; v11CorrectionRequest=null; v11EditedEntry=null;
+    correctionPanel.hidden=true; correctionReason.value=""; correctionDiscount.value=""; correctionInfo.textContent="";
+    batchPanel.hidden=true; v11RenderBatch();
+  }
+
+  const v11Procedures = {
+    rows: [],
+    historical: [],
+    readOnly: false
+  };
+
+  function v11ProcedureTotals() {
+    let amount = 0;
+    let duration = 0;
+
+    for (const item of v11Procedures.rows) {
+      if (!Number.isSafeInteger(item.price_cents) ||
+          item.price_cents < 0 ||
+          item.price_cents > 100000000) {
+        throw new Error("Confira o valor do procedimento.");
+      }
+
+      if (!Number.isInteger(item.duration_minutes) ||
+          item.duration_minutes < 5 ||
+          item.duration_minutes > 720) {
+        throw new Error("Confira a duracao do procedimento.");
+      }
+
+      amount += item.price_cents;
+      duration += item.duration_minutes;
+    }
+
+    if (v11Procedures.rows.length > 20 ||
+        amount > 100000000 ||
+        duration > 720) {
+      throw new Error("Limite de procedimentos, valor ou duracao excedido.");
+    }
+
+    return {
+      amount_cents: amount,
+      duration_minutes: duration
+    };
+  }
+
+  function v11ProcedureSelection() {
+    if (!v11Procedures.rows.length) {
+      throw new Error("Adicione pelo menos um procedimento.");
+    }
+
+    v11ProcedureTotals();
+
+    return v11Procedures.rows.map(item => ({
+      ...(item.source === "historical"
+        ? {
+            source: "historical",
+            position: item.position
+          }
+        : {
+            source: "catalog",
+            procedure_id: item.procedure_id
+          }),
+      price_cents: item.price_cents,
+      duration_minutes: item.duration_minutes
+    }));
+  }
+
+  function v11UpdateProcedureTotals() {
+    const target = $("#procedure-items-total");
+
+    try {
+      const totals = v11ProcedureTotals();
+
+      target.textContent =
+        `${v11Procedures.rows.length} procedimento(s) | ` +
+        `${totals.duration_minutes} min | ` +
+        fmtCurrency(totals.amount_cents);
+
+      if (entryForm.elements.entry_kind.value === "appointment") {
+        entryForm.elements.amount.value =
+          (totals.amount_cents / 100).toFixed(2);
+
+        entryForm.elements.duration.value =
+          String(totals.duration_minutes);
+
+        updateEnd();
+      }
+
+      return totals;
+
+    } catch (err) {
+      target.textContent = err.message;
+      return null;
+    }
+  }
+
+  function v11AddProcedure(procedureId) {
+    if (v11Procedures.readOnly) return;
+
+    if (v11Procedures.rows.length >= 20) {
+      throw new Error("Limite de 20 procedimentos por atendimento.");
+    }
+
+    const procedure = procedureById(procedureId);
+
+    if (!procedure || !procedure.active) {
+      throw new Error("Selecione um procedimento ativo.");
+    }
+
+    v11Procedures.rows.push({
+      source: "catalog",
+      procedure_id: procedure.id,
+      procedure_name: procedure.name,
+      price_cents: Number(procedure.price_cents),
+      duration_minutes: Number(procedure.duration_minutes)
+    });
+
+    v11RenderProcedures();
+  }
+
+  function v11LoadHistoricalProcedures(items, readOnly = false) {
+    if (!Array.isArray(items) || !items.length) {
+      throw new Error("Procedimentos historicos indisponiveis.");
+    }
+
+    v11Procedures.historical = items.map(item => ({...item}));
+    v11Procedures.readOnly = readOnly;
+
+    v11Procedures.rows = items.map(item => ({
+      source: "historical",
+      position: Number(item.position),
+      procedure_id: item.procedure_id,
+      procedure_name: item.procedure_name,
+      price_cents: Number(item.price_cents),
+      duration_minutes: Number(item.duration_minutes)
+    }));
+
+    v11RenderProcedures();
+  }
+
+  function v11ResetProcedures() {
+    v11Procedures.rows = [];
+    v11Procedures.historical = [];
+    v11Procedures.readOnly = false;
+    v11RenderProcedures();
+  }
+
+  function v11RenderProcedures() {
+    const container = $("#procedure-items");
+    container.replaceChildren();
+
+    v11Procedures.rows.forEach((item, index) => {
+      const row = document.createElement("div");
+      row.className = "v11-procedure-row";
+
+      const nameLabel = document.createElement("label");
+      nameLabel.textContent = "Procedimento";
+
+      const name = document.createElement("input");
+      name.type = "text";
+      name.value = item.procedure_name;
+      name.readOnly = true;
+      nameLabel.append(name);
+
+      const priceLabel = document.createElement("label");
+      priceLabel.textContent = "Valor (R$)";
+
+      const price = document.createElement("input");
+      price.type = "number";
+      price.min = "0";
+      price.max = "1000000";
+      price.step = "0.01";
+      price.required = true;
+      price.value = (item.price_cents / 100).toFixed(2);
+      price.disabled = v11Procedures.readOnly;
+
+      price.addEventListener("input", () => {
+        try {
+          item.price_cents = centsFromInput(price.value);
+        } catch {
+          item.price_cents = NaN;
+        }
+        v11UpdateProcedureTotals();
+      });
+
+      priceLabel.append(price);
+
+      const durationLabel = document.createElement("label");
+      durationLabel.textContent = "Duracao (min)";
+
+      const duration = document.createElement("input");
+      duration.type = "number";
+      duration.min = "5";
+      duration.max = "720";
+      duration.step = "1";
+      duration.required = true;
+      duration.value = String(item.duration_minutes);
+      duration.disabled = v11Procedures.readOnly;
+
+      duration.addEventListener("input", () => {
+        item.duration_minutes = duration.value === ""
+          ? NaN
+          : Number(duration.value);
+
+        v11UpdateProcedureTotals();
+      });
+
+      durationLabel.append(duration);
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "danger-quiet";
+      remove.textContent = "Remover";
+      remove.disabled = v11Procedures.readOnly;
+
+      remove.addEventListener("click", () => {
+        if (v11Procedures.readOnly) return;
+        v11Procedures.rows.splice(index, 1);
+        v11RenderProcedures();
+      });
+
+      row.append(nameLabel, priceLabel, durationLabel, remove);
+      container.append(row);
+    });
+
+    $("#add-procedure-item").disabled =
+      v11Procedures.readOnly ||
+      v11Procedures.rows.length >= 20;
+
+    v11UpdateProcedureTotals();
+  }
+
   function fillChoices() {
     const client = $("#entry-client"), procedure = $("#entry-procedure"); client.replaceChildren();
     const create = document.createElement("option"); create.value = "new"; create.textContent = "＋ Cadastrar novo cliente"; client.append(create);
@@ -317,79 +607,276 @@
     procedure.replaceChildren(); const none = document.createElement("option"); none.value = ""; none.textContent = "Selecione um procedimento"; procedure.append(none);
     state.procedures.filter(p => p.active).forEach(p => { const o = document.createElement("option"); o.value = p.id; o.textContent = `${p.name} · ${fmtCurrency(p.price_cents)}`; procedure.append(o); });
   }
-  function setEntryKind(kind) { entryForm.elements.entry_kind.value = kind; entryForm.elements.duration.max = kind === "block" ? "129600" : "720"; $$(".appointment-only", entryForm).forEach(x => x.hidden = kind !== "appointment"); $$(".new-client-fields", entryForm).forEach(x => x.hidden = kind !== "appointment" || $("#entry-client").value !== "new"); $$(".block-only", entryForm).forEach(x => x.hidden = kind !== "block"); }
+  function setEntryKind(kind) {
+    batchPanel.hidden = kind !== "appointment" || Boolean(v11EditedEntry);
+    entryForm.elements.amount.readOnly = kind === "appointment";
+    entryForm.elements.duration.readOnly = kind === "appointment"; entryForm.elements.entry_kind.value = kind; entryForm.elements.duration.step = kind === "appointment" ? "1" : "5"; entryForm.elements.duration.max = kind === "block" ? "129600" : "720"; $$(".appointment-only", entryForm).forEach(x => x.hidden = kind !== "appointment"); $$(".new-client-fields", entryForm).forEach(x => x.hidden = kind !== "appointment" || $("#entry-client").value !== "new"); $$(".block-only", entryForm).forEach(x => x.hidden = kind !== "block"); }
   function updateEnd() { const [h,m] = (entryForm.elements.start.value || "00:00").split(":").map(Number); const duration = Number(entryForm.elements.duration.value) || 0; const total = h * 60 + m + duration; const endDate = addDays(entryForm.elements.date.value || state.date, Math.floor(total / 1440)); const endTime = `${String(Math.floor(total/60)%24).padStart(2,"0")}:${String(total%60).padStart(2,"0")}`; entryForm.elements.end_display.value = total >= 1440 ? `${endDate} ${endTime}` : endTime; }
   function openEntry(date = state.date) {
+    if (v11Saving) return;
+    v11EntryEpoch++;
+    v11EntryReady = true;
+    v11Booking = null;
+    v11ResetExtras();
+    v11ResetProcedures();
+    for (const el of $$('input:not([type="hidden"]),select,textarea',entryForm)) {
+      el.disabled = false;
+    }
+    $("button[type=submit]",entryForm).hidden = false;
     entryForm.reset(); entryForm.elements.id.value = ""; entryForm.elements.date.value = date; entryForm.elements.start.value = "09:00"; entryForm.elements.duration.value = "60"; entryForm.elements.amount.value = "0";
     $("#entry-heading").textContent = "Novo atendimento"; $("#delete-entry").hidden = true; $("#entry-whatsapp").hidden = true; $("#entry-financial").hidden = true; fillChoices(); setEntryKind("appointment"); updateEnd(); clearErr(entryForm); entryDialog.showModal();
   }
-  function editEntry(entry) {
+  async function editEntry(entry) {
+    if (v11Saving) return;
+    const epoch = ++v11EntryEpoch;
+    const authEpoch = state.authEpoch;
+
+    v11EntryReady = false;
+    v11ResetExtras();
+    v11EditedEntry = {...entry};
+    v11ResetProcedures();
     entryForm.reset(); fillChoices(); entryForm.elements.id.value = entry.id; entryForm.elements.entry_kind.value = entry.kind;
     entryForm.elements.date.value = localDate(entry.starts_at); entryForm.elements.start.value = localTime(entry.starts_at); entryForm.elements.duration.value = Math.max(5, Math.round((new Date(entry.ends_at) - new Date(entry.starts_at)) / 60000));
     entryForm.elements.status.value = entry.status; entryForm.elements.notes.value = entry.notes || ""; entryForm.elements.client_id.value = entry.client_id || "new";
     entryForm.elements.procedure_id.value = entry.procedure_id || ""; entryForm.elements.amount.value = ((entry.amount_cents || 0)/100).toFixed(2); entryForm.elements.cancellation_reason.value=entry.cancellation_reason||""; entryForm.elements.block_title.value = entry.title;
     const c = clientById(entry.client_id); if (c) { entryForm.elements.client_name.value = c.name; entryForm.elements.client_phone.value = c.phone || ""; }
     $("#entry-heading").textContent = entry.kind === "block" ? "Editar bloqueio" : "Detalhes do atendimento"; $("#delete-entry").hidden = entry.kind !== "block"; $("#entry-whatsapp").hidden=entry.kind!=="appointment"||!c?.phone; $("#entry-financial").hidden=true;
-    const terminal=entry.kind==="appointment"&&["completed","cancelled","no_show"].includes(entry.status); for(const el of $$('input:not([type="hidden"]),select,textarea',entryForm))el.disabled=terminal; $("button[type=submit]",entryForm).hidden=terminal;
+    const terminal=entry.kind==="appointment"&&["cancelled","no_show"].includes(entry.status); for(const el of $$('input:not([type="hidden"]),select,textarea',entryForm))el.disabled=terminal; $("button[type=submit]",entryForm).hidden=terminal;
     setEntryKind(entry.kind); updateEnd(); clearErr(entryForm); entryDialog.showModal();
-    if(entry.kind==="appointment")renderEntryFinancial(entry);
+    const submit = $("button[type=submit]", entryForm);
+    submit.disabled = true;
+
+    if (entry.kind === "block") {
+      v11EntryReady = true;
+      entryForm.elements.entry_kind.disabled = true;
+      submit.disabled = false;
+      return;
+    }
+
+    $("#add-procedure-item").disabled = true;
+
+    try {
+      const items = await api(
+        "rpc/agenda_get_appointment_items",
+        {
+          method: "POST",
+          body: {p_entry_id: entry.id}
+        }
+      );
+
+      if (epoch !== v11EntryEpoch ||
+          authEpoch !== state.authEpoch ||
+          !state.session ||
+          !entryDialog.open ||
+          entryForm.elements.id.value !== entry.id) {
+        return;
+      }
+
+      if (entry.status === "completed") {
+        const balance = await api("rpc/agenda_get_financial_balance",{method:"POST",body:{p_entry_id:entry.id}});
+        if(epoch!==v11EntryEpoch||authEpoch!==state.authEpoch||!entryDialog.open)return;
+        if(balance?.entry_id!==entry.id||balance.status!=="completed"||balance.revision!==entry.revision||!Number.isSafeInteger(balance.received_cents)||balance.received_cents<0||!Number.isSafeInteger(balance.discount_cents)||balance.discount_cents<0)throw new Error("Saldo alterado. Reabra o atendimento.");
+        v11Correction=balance;
+        correctionDiscount.value=(balance.discount_cents/100).toFixed(2);
+        correctionInfo.textContent=`Recebido anteriormente: ${fmtCurrency(balance.received_cents)}. Pagamentos originais serão preservados.`;
+        correctionPanel.hidden=false;
+        entryForm.elements.status.disabled=true;
+        entryForm.elements.cancellation_reason.disabled=true;
+        $("#entry-heading").textContent="Corrigir atendimento finalizado";
+      }
+      v11LoadHistoricalProcedures(items, terminal);
+      v11EntryReady = true;
+      submit.disabled = terminal;
+      entryForm.elements.entry_kind.disabled = true;
+
+      await renderEntryFinancial(entry);
+
+    } catch (err) {
+      if (epoch !== v11EntryEpoch ||
+          authEpoch !== state.authEpoch ||
+          !entryDialog.open) return;
+
+      v11EntryReady = false;
+      submit.disabled = true;
+
+      showErr(
+        entryForm,
+        "Nao foi possivel carregar os procedimentos historicos. " +
+        err.message
+      );
+    }
   }
   $("#entry-whatsapp").addEventListener("click",()=>composeMessage(clientById(entryForm.elements.client_id.value),state.entries.find(x=>x.id===entryForm.elements.id.value)));
+  entryDialog.addEventListener("close", () => {
+    if (entryDialog.open) return;
+    v11EntryEpoch++;
+    v11EntryReady = false;
+    v11ResetExtras();
+    v11ResetProcedures();
+  });
+
   $("#quick-add").addEventListener("click", () => openEntry());
   $("#entry-client").addEventListener("change", () => setEntryKind(entryForm.elements.entry_kind.value));
   entryForm.elements.entry_kind.addEventListener("change", e => { setEntryKind(e.target.value); $("#entry-heading").textContent = e.target.value === "block" ? "Novo bloqueio" : "Novo atendimento"; });
-  $("#entry-procedure").addEventListener("change", e => { const p = procedureById(e.target.value); if (p) { entryForm.elements.duration.value = p.duration_minutes; entryForm.elements.amount.value = (p.price_cents/100).toFixed(2); updateEnd(); } });
+  $("#add-procedure-item").addEventListener("click", () => {
+    clearErr(entryForm);
+
+    try {
+      v11AddProcedure($("#entry-procedure").value);
+      $("#entry-procedure").value = "";
+    } catch (err) {
+      showErr(entryForm, err.message);
+    }
+  });
   entryForm.elements.start.addEventListener("input", updateEnd); entryForm.elements.duration.addEventListener("input", updateEnd);
   entryForm.elements.date.addEventListener("change", updateEnd);
   entryForm.addEventListener("submit", async e => {
-    e.preventDefault(); clearErr(entryForm); const submit = $("button[type=submit]", entryForm); if(entryForm.elements.entry_kind.value==="appointment"&&entryForm.elements.status.value==="completed") { const current=state.entries.find(x=>x.id===entryForm.elements.id.value); if(!current){showErr(entryForm,"Salve o atendimento antes de finalizá-lo.");return;} if(current.status!=="completed"){openCompletion(current,true);return;} } submit.disabled = true;
+    e.preventDefault();
+    if (v11Saving || !v11EntryReady) return;
+    clearErr(entryForm);
+    const submit = $("button[type=submit]", entryForm);
+    const f = entryForm.elements, current = v11EditedEntry;
+    const epoch = state.authEpoch;
+    v11Saving = true; submit.disabled = true;
     try {
-      const f = entryForm.elements, kind = f.entry_kind.value, date = f.date.value, start = f.start.value, duration = Number(f.duration.value);
-      const maxDuration = kind === "block" ? 129600 : 720;
-      if (!date || !/^\d{2}:\d{2}$/.test(start) || !Number.isInteger(duration) || duration < 5 || duration > maxDuration) throw new Error("Confira data, horário e duração.");
-      const startAt = localISO(date, start), endAt = new Date(new Date(startAt).getTime() + duration * 60000).toISOString();
-      let clientId = null, title, procedureId = null, amount = null, status = "scheduled", notes = null, cancellationReason=null;
-      if (kind === "appointment") {
-        if (f.client_id.value === "new") {
-          const name = f.client_name.value.trim(); if (!name) throw new Error("Informe o nome da cliente.");
-          const phone=f.client_phone.value.trim(); const created = await api("clients", { method: "POST", body: { name, phone: phone?normalizePhone(phone):null, active: true, notes: null }, prefer: "return=representation" }); clientId = created?.[0]?.id;
-        } else clientId = f.client_id.value;
-        if (!clientId) throw new Error("Selecione uma cliente.");
-        procedureId = f.procedure_id.value || null; title = procedureById(procedureId)?.name || "Atendimento"; amount = centsFromInput(f.amount.value);
-        status = f.id.value ? f.status.value : "scheduled"; notes = f.notes.value.trim() || null; cancellationReason=f.cancellation_reason.value.trim()||null;
-        if(status==="cancelled"&&(!f.id.value||!confirm("Cancelar este atendimento? O horário será liberado e o histórico permanecerá disponível.")))throw new Error("Cancelamento não confirmado.");
-        if(status==="cancelled"&&!cancellationReason)throw new Error("Informe o motivo do cancelamento.");
-      } else { title = f.block_title.value.trim(); if (!title) throw new Error("Informe o motivo do bloqueio."); }
-      const payload = { kind, client_id: clientId, procedure_id: procedureId, title, starts_at: startAt, ends_at: endAt, status, notes, amount_cents: amount, ...(kind==="appointment"?{cancellation_reason:cancellationReason}:{}) };
-      const id = f.id.value;
-      if (id) await api(`calendar_entries?id=eq.${encodeURIComponent(id)}`, { method: "PATCH", body: payload, prefer: "return=minimal" });
-      else await api("calendar_entries", { method: "POST", body: payload, prefer: "return=minimal" });
-      entryDialog.close(); if (state.page === "agenda") await refreshCalendar(); showMessage($("#app-message"), "Horário salvo.");
-    } catch (err) { showErr(entryForm, err.message || "Não foi possível salvar o horário."); }
-    finally { submit.disabled = false; }
+      if (f.id.value && (!current || !Number.isSafeInteger(current.revision) || current.revision < 0)) throw new Error("Recarregue a agenda antes de editar.");
+      const kind = f.entry_kind.value;
+      if (current && current.kind !== kind) throw new Error("Nao e permitido alterar o tipo do registro.");
+      if (!f.date.value || !/^\d{2}:\d{2}$/.test(f.start.value)) throw new Error("Confira data e horario.");
+      const starts = localISO(f.date.value, f.start.value);
+      if (kind === "block") {
+        const duration = Number(f.duration.value), title = f.block_title.value.trim();
+        if (!Number.isInteger(duration) || duration < 5 || duration > 129600 || !title) throw new Error("Confira os dados do bloqueio.");
+        await api("rpc/agenda_block", {method:"POST",body:{p_id:current?.id || crypto.randomUUID(),p_revision:current?.revision ?? null,p_start:starts,p_end:new Date(Date.parse(starts)+duration*60000).toISOString(),p_title:title,p_remove:false}});
+      } else {
+        const queuedOnly = !current && v11Drafts.length > 0 && !v11Procedures.rows.length;
+        const selection = queuedOnly ? [] : v11ProcedureSelection(), totals = v11ProcedureTotals();
+        const notes = f.notes.value.trim() || null;
+        const status = f.status.value;
+        if (current) {
+          if (["cancelled","no_show"].includes(current.status)) throw new Error("Registro protegido.");
+          if (current.status === "completed") {
+            const balance=v11Correction;
+            if(!balance||balance.revision!==current.revision||f.client_id.value==="new")throw new Error("Reabra o atendimento e selecione uma cliente cadastrada.");
+            const reason=correctionReason.value.trim(), discount=centsFromInput(correctionDiscount.value);
+            if(!reason||reason.length>1000||discount>totals.amount_cents)throw new Error("Confira a justificativa e o desconto.");
+            const net=totals.amount_cents-discount;
+            const body={p_entry_id:current.id,p_expected_revision:balance.revision,p_client_id:f.client_id.value,p_starts_at:starts,p_selection:selection,p_expected_amount_cents:totals.amount_cents,p_expected_duration_minutes:totals.duration_minutes,p_discount_cents:discount,p_expected_received_cents:balance.received_cents,p_reason:reason,p_confirm_adjustment:true,p_notes:notes};
+            const fingerprint=JSON.stringify(body);
+            if(v11CorrectionRequest&&v11CorrectionRequest.fingerprint!==fingerprint)throw new Error("Correção anterior sem confirmação. Confira o registro antes de alterar.");
+            if(!confirm(`Confirmar correção auditada? Novo valor líquido: ${fmtCurrency(net)}. Recebido: ${fmtCurrency(balance.received_cents)}. Crédito: ${fmtCurrency(Math.max(0,balance.received_cents-net))}. Pendente: ${fmtCurrency(Math.max(0,net-balance.received_cents))}. Fechamentos anteriores serão preservados com ajustes registrados.`))return;
+            if(!v11CorrectionRequest)v11CorrectionRequest={fingerprint,id:crypto.randomUUID()};
+            await api("rpc/agenda_correct_completed",{method:"POST",body:{...body,p_operation_id:v11CorrectionRequest.id}});
+            v11CorrectionRequest=null;
+          } else if (status !== current.status) {
+            if (!confirm("Alterar somente o status? Outras edicoes devem ser salvas separadamente.")) return;
+            if (status === "completed") { await openCompletion(current,true); return; }
+            const reason = f.cancellation_reason.value.trim() || null;
+            if (status === "cancelled" && !reason) throw new Error("Informe o motivo do cancelamento.");
+            await api("rpc/agenda_change_status",{method:"POST",body:{p_id:current.id,p_revision:current.revision,p_status:status,p_reason:reason}});
+          } else {
+            if (f.client_id.value === "new") throw new Error("Cadastre a cliente antes de editar o atendimento.");
+            await api("rpc/agenda_edit_appointment",{method:"POST",body:{p_entry_id:current.id,p_expected_revision:current.revision,p_client_id:f.client_id.value,p_starts_at:starts,p_selection:selection,p_expected_amount_cents:totals.amount_cents,p_expected_duration_minutes:totals.duration_minutes,p_notes:notes}});
+          }
+        } else {
+          const isNew = f.client_id.value === "new";
+          const name = isNew ? f.client_name.value.trim() : null;
+          if (isNew && !name) throw new Error("Informe o nome da cliente.");
+          const phone = isNew ? normalizePhone(f.client_phone.value) : null;
+          if(status!=="scheduled")throw new Error("Novos horários devem começar aguardando confirmação.");
+          const appointments=[...v11Drafts,...(queuedOnly?[]:[{starts_at:starts,selection,...totals,notes}])];
+          if(appointments.length<1||appointments.length>20)throw new Error("Limite de 20 horários por lote.");
+          const draft = {client:isNew ? "new" : f.client_id.value,name,phone,appointments};
+          const fingerprint = JSON.stringify(draft);
+          if (v11Booking && v11Booking.fingerprint !== fingerprint) throw new Error("Pedido anterior sem confirmacao. Recarregue a agenda e confira antes de alterar.");
+          if (!v11Booking) v11Booking = {fingerprint,operation:crypto.randomUUID(),entries:appointments.map(()=>crypto.randomUUID()),client:isNew ? crypto.randomUUID() : f.client_id.value};
+          const booking = v11Booking;
+          await api("rpc/agenda_book_batch",{method:"POST",body:{p_operation_id:booking.operation,p_client_id:booking.client,p_name:name,p_phone:phone,p_appointments:appointments.map((item,i)=>({...item,entry_id:booking.entries[i]}))}});
+          v11Booking = null;
+          await loadClients();
+        }
+      }
+      if (epoch !== state.authEpoch) return;
+      entryDialog.close(); await refreshCalendar(); showMessage($("#app-message"), "Horario salvo.");
+    } catch (err) { if (epoch === state.authEpoch) showErr(entryForm,err.message || "Nao foi possivel salvar."); }
+    finally { v11Saving = false; submit.disabled = false; }
   });
   $("#delete-entry").addEventListener("click", async () => {
-    const id = entryForm.elements.id.value; if (!id||entryForm.elements.entry_kind.value!=="block") return;
-    if (!confirm("Excluir este horário permanentemente? Esta ação não pode ser desfeita.")) return;
-    try { await api(`calendar_entries?id=eq.${encodeURIComponent(id)}`, { method: "DELETE", prefer: "return=minimal" }); entryDialog.close(); await refreshCalendar(); showMessage($("#app-message"), "Horário excluído."); }
-    catch (err) { showErr(entryForm, err.message); }
+    const current = state.entries.find(x => x.id === entryForm.elements.id.value);
+    if (v11Saving || current?.kind !== "block" || !Number.isSafeInteger(current.revision)) return;
+    if (!confirm("Excluir este bloqueio permanentemente?")) return;
+    v11Saving = true;
+    try { await api("rpc/agenda_block",{method:"POST",body:{p_id:current.id,p_revision:current.revision,p_start:null,p_end:null,p_title:null,p_remove:true}}); entryDialog.close(); await refreshCalendar(); }
+    catch (err) { showErr(entryForm,err.message); }
+    finally { v11Saving = false; }
   });
   async function renderEntryFinancial(entry){const box=$("#entry-financial");try{const payments=await api(`appointment_payments?select=amount_cents,method,received_at,received_at_is_estimated&entry_id=eq.${encodeURIComponent(entry.id)}&order=received_at.asc`)||[];const received=payments.reduce((n,p)=>n+p.amount_cents,0),due=Math.max(0,(entry.amount_cents||0)-(entry.discount_cents||0));box.replaceChildren();box.hidden=false;textNode(box,"p",`Valor original ${fmtCurrency(entry.amount_cents)} · desconto ${fmtCurrency(entry.discount_cents||0)} · recebido ${fmtCurrency(received)} · pendente ${fmtCurrency(Math.max(0,due-received))}`,"muted");if(entry.status==="completed"&&due>received){const b=document.createElement("button");b.type="button";b.className="secondary";b.textContent="Registrar recebimento";b.addEventListener("click",()=>openCompletion(entry,false));box.append(b);}payments.forEach(p=>{const dateLabel=p.received_at_is_estimated?"data original desconhecida (legado)":localDate(p.received_at);textNode(box,"p",`${fmtCurrency(p.amount_cents)} · ${{pix:"Pix",cash:"Dinheiro",debit:"Débito",credit:"Crédito",legacy:"legado"}[p.method]||p.method} · ${dateLabel}`);});}catch(err){showMessage($("#app-message"),err.message,true);}}
   const completionDialog=$("#completion-dialog"),completionForm=$("#completion-form"),paymentParts=$("#payment-parts");
   function addPaymentPart(method="pix",amount=""){const row=document.createElement("div");row.className="payment-part";const select=document.createElement("select");select.setAttribute("aria-label","Forma de pagamento desta parte");[["pix","Pix"],["cash","Dinheiro"],["debit","Cartão de débito"],["credit","Cartão de crédito"]].forEach(([v,label])=>{const o=document.createElement("option");o.value=v;o.textContent=label;select.append(o);});select.value=method;const input=document.createElement("input");input.type="number";input.min="0";input.step="0.01";input.placeholder="Valor recebido (R$)";input.value=amount;input.setAttribute("aria-label","Valor recebido em reais");const remove=document.createElement("button");remove.type="button";remove.className="danger-quiet";remove.textContent="Remover";remove.addEventListener("click",()=>{row.remove();updatePaymentBalance();});input.addEventListener("input",updatePaymentBalance);row.append(select,input,remove);paymentParts.append(row);}
   function entryById(id){return state.entries.find(x=>x.id===id)||state.financeEntries.find(x=>x.id===id)||state.closeEntries.find(x=>x.id===id);}
-  function updatePaymentBalance(){const e=entryById(completionForm.elements.entry_id.value);if(!e)return;let discount=0;try{discount=centsFromInput(completionForm.elements.discount.value||"0");}catch{}const due=Math.max(0,e.amount_cents-discount),parts=$$(".payment-part input",paymentParts).reduce((n,x)=>n+(Number(x.value)||0)*100,0);$("#payment-remaining").textContent=`Valor final ${fmtCurrency(due)} · informado agora ${fmtCurrency(Math.round(parts))} · recebido anteriormente ${fmtCurrency(Number(completionForm.dataset.received)||0)}`;}
-  async function openCompletion(entry,finalize){completionForm.reset();completionForm.elements.entry_id.value=entry.id;completionForm.dataset.finalize=String(finalize);completionForm.dataset.operationId=crypto.randomUUID();completionForm.elements.original.value=fmtCurrency(entry.amount_cents);completionForm.elements.discount.value=finalize?((entry.discount_cents||0)/100).toFixed(2):"0.00";completionForm.elements.discount.disabled=!finalize;completionForm.elements.financial_status.value="received";completionForm.elements.payment_method.value="pix";paymentParts.replaceChildren();addPaymentPart("pix","");completionForm.elements.notes.value=finalize?entry.financial_notes||"":"";const c=clientById(entry.client_id);$("#completion-summary").textContent=`${c?.name||"Cliente"} · ${entry.title} · ${localDate(entry.starts_at)} às ${localTime(entry.starts_at)}`;clearErr(completionForm);try{const rows=await api(`appointment_payments?select=amount_cents&entry_id=eq.${encodeURIComponent(entry.id)}`)||[];completionForm.dataset.received=String(rows.reduce((n,x)=>n+x.amount_cents,0));if(!finalize)completionForm.elements.financial_status.value="partial";updatePaymentBalance();completionDialog.showModal();}catch(err){showErr(completionForm,err.message);}}
+  function updatePaymentBalance(){const e=v11PaymentSnapshot;if(!e)return;let discount=0;try{discount=centsFromInput(completionForm.elements.discount.value||"0");}catch{}const due=Math.max(0,e.amount_cents-discount),parts=$$(".payment-part input",paymentParts).reduce((n,x)=>n+(Number(x.value)||0)*100,0);$("#payment-remaining").textContent=`Valor final ${fmtCurrency(due)} · informado agora ${fmtCurrency(Math.round(parts))} · recebido anteriormente ${fmtCurrency(Number(completionForm.dataset.received)||0)}`;}
+  let v11PaymentSnapshot = null;
+  let v11PaymentOpening = false;
+  async function openCompletion(entry, finalize) {
+    if (v11PaymentOpening || completionDialog.open) return;
+    v11PaymentOpening = true;
+    v11PaymentSnapshot = null;
+    const epoch = state.authEpoch;
+    try {
+      const balance = await api("rpc/agenda_get_financial_balance", {
+        method: "POST", body: {p_entry_id: entry.id}
+      });
+      if (epoch !== state.authEpoch || !state.session) return;
+      if (!balance || balance.entry_id !== entry.id ||
+          !Number.isSafeInteger(balance.revision) || balance.revision < 0 ||
+          !Number.isSafeInteger(balance.received_cents) || balance.received_cents < 0 ||
+          !Number.isSafeInteger(balance.amount_cents) ||
+          !Number.isSafeInteger(balance.discount_cents)) {
+        throw new Error("Saldo financeiro inválido. Recarregue o atendimento.");
+      }
+      if (finalize ? !["scheduled", "confirmed"].includes(balance.status) :
+          balance.status !== "completed" || balance.pending_cents <= 0) {
+        throw new Error("O atendimento mudou. Recarregue a agenda.");
+      }
+      v11PaymentSnapshot = {...balance, authEpoch: epoch};
+      completionForm.reset();
+      completionForm.elements.entry_id.value = entry.id;
+      completionForm.dataset.finalize = String(finalize);
+      completionForm.dataset.operationId = crypto.randomUUID();
+      completionForm.dataset.received = String(balance.received_cents);
+      completionForm.elements.original.value = fmtCurrency(balance.amount_cents);
+      completionForm.elements.discount.value = (balance.discount_cents / 100).toFixed(2);
+      completionForm.elements.discount.disabled = !finalize;
+      completionForm.elements.financial_status.value = "received";
+      completionForm.elements.payment_method.value = "pix";
+      paymentParts.replaceChildren();
+      addPaymentPart("pix", "");
+      completionForm.elements.notes.value = finalize ? entry.financial_notes || "" : "";
+      const c = clientById(entry.client_id);
+      $("#completion-summary").textContent = `${c?.name || "Cliente"} · ${entry.title} · ${localDate(entry.starts_at)} às ${localTime(entry.starts_at)}`;
+      clearErr(completionForm);
+      updatePaymentBalance();
+      completionDialog.showModal();
+    } catch (err) {
+      v11PaymentSnapshot = null;
+      if (epoch === state.authEpoch) showMessage($("#app-message"), err.message, true);
+    } finally {
+      v11PaymentOpening = false;
+    }
+  }
+  completionDialog.addEventListener("close", () => {
+    if (!completionDialog.open) v11PaymentSnapshot = null;
+  });
   $("#add-payment-part").addEventListener("click",()=>addPaymentPart());completionForm.elements.discount.addEventListener("input",updatePaymentBalance);completionForm.elements.financial_status.addEventListener("change",()=>{if(completionForm.elements.financial_status.value==="pending")paymentParts.replaceChildren();else if(!paymentParts.children.length)addPaymentPart();updatePaymentBalance();});
   completionForm.elements.payment_method.addEventListener("change",()=>{const rows=$$(".payment-part select",paymentParts);if(rows.length===1&&completionForm.elements.payment_method.value!=="mixed")rows[0].value=completionForm.elements.payment_method.value;});
-  completionForm.addEventListener("submit",async e=>{e.preventDefault();clearErr(completionForm);const save=$("button[type=submit]",completionForm);save.disabled=true;try{const entry=entryById(completionForm.elements.entry_id.value);if(!entry)throw new Error("Recarregue o atendimento e tente novamente.");const finalize=completionForm.dataset.finalize==="true",discount=finalize?centsFromInput(completionForm.elements.discount.value||"0"):entry.discount_cents||0,due=entry.amount_cents-discount,receivedBefore=Number(completionForm.dataset.received)||0,parts=$$(".payment-part",paymentParts).map(row=>({method:$("select",row).value,raw:$("input",row).value.trim()})).filter(x=>x.raw!=="").map(x=>({method:x.method,amount_cents:centsFromInput(x.raw)})).filter(x=>x.amount_cents>0),now=parts.reduce((n,x)=>n+x.amount_cents,0),total=receivedBefore+now,financial=completionForm.elements.financial_status.value;if(total>due)throw new Error("O total recebido não pode superar o valor final.");if(financial==="received"&&total!==due)throw new Error("Para marcar como recebido, informe o valor total.");if(financial==="pending"&&now!==0)throw new Error("Remova os recebimentos para marcar como pendente.");if(financial==="partial"&&(total<=0||total>=due))throw new Error("O recebimento parcial deve ser maior que zero e menor que o valor final.");if(completionForm.elements.payment_method.value==="mixed"&&new Set(parts.map(x=>x.method)).size<2&&now>0)throw new Error("Pagamento misto precisa de pelo menos duas formas diferentes.");if(completionForm.elements.payment_method.value!=="mixed"&&parts.some(x=>x.method!==completionForm.elements.payment_method.value))throw new Error("A forma escolhida deve corresponder aos valores informados.");await api("rpc/agenda_record_payments",{method:"POST",body:{p_entry_id:entry.id,p_operation_id:completionForm.dataset.operationId,p_payments:parts,p_discount_cents:discount,p_notes:completionForm.elements.notes.value.trim()||null,p_finalize:finalize}});completionDialog.close();if(entryDialog.open)entryDialog.close();await refreshCalendar();if(state.page==="financeiro")await loadFinance();showMessage($("#app-message"),finalize?"Atendimento finalizado e valores registrados.":"Recebimento registrado.");}catch(err){showErr(completionForm,err.message);}finally{save.disabled=false;}});
+  completionForm.addEventListener("submit",async e=>{e.preventDefault();clearErr(completionForm);const save=$("button[type=submit]",completionForm);if(save.disabled)return;save.disabled=true;try{const entry=v11PaymentSnapshot;if(!entry || entry.authEpoch!==state.authEpoch || entry.entry_id!==completionForm.elements.entry_id.value || !completionDialog.open)throw new Error("Recarregue o atendimento e tente novamente.");const finalize=completionForm.dataset.finalize==="true",discount=finalize?centsFromInput(completionForm.elements.discount.value||"0"):entry.discount_cents||0,due=entry.amount_cents-discount,receivedBefore=Number(completionForm.dataset.received)||0,parts=$$(".payment-part",paymentParts).map(row=>({method:$("select",row).value,raw:$("input",row).value.trim()})).filter(x=>x.raw!=="").map(x=>({method:x.method,amount_cents:centsFromInput(x.raw)})).filter(x=>x.amount_cents>0),now=parts.reduce((n,x)=>n+x.amount_cents,0),total=receivedBefore+now,financial=completionForm.elements.financial_status.value;if(total>due)throw new Error("O total recebido não pode superar o valor final.");if(financial==="received"&&total!==due)throw new Error("Para marcar como recebido, informe o valor total.");if(financial==="pending"&&now!==0)throw new Error("Remova os recebimentos para marcar como pendente.");if(financial==="partial"&&(total<=0||total>=due))throw new Error("O recebimento parcial deve ser maior que zero e menor que o valor final.");if(completionForm.elements.payment_method.value==="mixed"&&new Set(parts.map(x=>x.method)).size<2&&now>0)throw new Error("Pagamento misto precisa de pelo menos duas formas diferentes.");if(completionForm.elements.payment_method.value!=="mixed"&&parts.some(x=>x.method!==completionForm.elements.payment_method.value))throw new Error("A forma escolhida deve corresponder aos valores informados.");if(!finalize&&now<=0)throw new Error("Informe um recebimento maior que zero.");await api("rpc/agenda_record_payments_v11",{method:"POST",body:{p_entry_id:entry.entry_id,p_expected_revision:entry.revision,p_expected_received_cents:entry.received_cents,p_operation_id:completionForm.dataset.operationId,p_payments:parts,p_discount_cents:discount,p_notes:completionForm.elements.notes.value.trim()||null,p_finalize:finalize}});completionDialog.close();if(entryDialog.open)entryDialog.close();await refreshCalendar();if(state.page==="financeiro")await loadFinance();showMessage($("#app-message"),finalize?"Atendimento finalizado e valores registrados.":"Recebimento registrado.");}catch(err){showErr(completionForm,err.message);}finally{save.disabled=false;}});
 
   function textNode(parent, tag, value, className) { const n = document.createElement(tag); n.textContent = escText(value); if (className) n.className = className; parent.append(n); return n; }
   function renderClients() {
     const list = $("#clients-list"), term = $("#client-search").value.trim().toLocaleLowerCase("pt-BR"); list.replaceChildren();
     state.clients.filter(c => c.active && `${c.name} ${c.phone || ""}`.toLocaleLowerCase("pt-BR").includes(term)).forEach(c => {
       const card = document.createElement("article"); card.className = "record-card"; const info = document.createElement("div"); textNode(info,"h3",c.name); textNode(info,"p",c.phone || "Telefone não informado");
-      const actions = document.createElement("div"); actions.className = "record-actions"; const history = document.createElement("button"); history.className = "secondary"; history.textContent = "Histórico"; history.addEventListener("click", () => showHistory(c)); const whatsapp=document.createElement("button");whatsapp.type="button";whatsapp.className="secondary";whatsapp.textContent="WhatsApp";whatsapp.disabled=!c.phone;whatsapp.addEventListener("click",()=>composeMessage(c)); const edit = document.createElement("button"); edit.className = "secondary"; edit.textContent = "Editar"; edit.addEventListener("click", () => editClient(c)); const archive = document.createElement("button"); archive.className = "danger-quiet"; archive.textContent = "Arquivar"; archive.addEventListener("click", () => archiveClient(c)); actions.append(history,whatsapp,edit,archive); card.append(info,actions); list.append(card);
+      const actions = document.createElement("div"); actions.className = "record-actions"; const history = document.createElement("button"); history.className = "secondary"; history.textContent = "Histórico"; history.addEventListener("click", () => showHistory(c)); const whatsapp=document.createElement("button");whatsapp.type="button";whatsapp.className="secondary";whatsapp.textContent="WhatsApp";whatsapp.disabled=!c.phone;whatsapp.addEventListener("click",()=>composeMessage(c)); const edit = document.createElement("button"); edit.className = "secondary"; edit.textContent = "Editar"; edit.addEventListener("click", () => editClient(c)); const archive = document.createElement("button"); archive.className = "danger-quiet"; archive.textContent = "Excluir / arquivar"; archive.addEventListener("click", () => archiveClient(c)); actions.append(history,whatsapp,edit,archive); card.append(info,actions); list.append(card);
     }); if (!list.children.length) textNode(list,"p","Nenhuma cliente encontrada.","muted");
   }
   $("#client-search").addEventListener("input", renderClients);
@@ -397,7 +884,20 @@
   function editClient(c) { clientForm.reset(); clientForm.elements.id.value = c?.id || ""; clientForm.elements.name.value = c?.name || ""; clientForm.elements.phone.value = c?.phone || ""; clientForm.elements.notes.value = c?.notes || ""; $("#client-heading").textContent = c ? "Editar cliente" : "Novo cliente"; clearErr(clientForm); clientDialog.showModal(); }
   $("#new-client").addEventListener("click", () => editClient());
   clientForm.addEventListener("submit", async e => { e.preventDefault(); clearErr(clientForm); const f=clientForm.elements; try { const rawPhone=f.phone.value.trim(),body={ name:f.name.value.trim(), phone:rawPhone?normalizePhone(rawPhone):null, notes:f.notes.value.trim()||null, active:true }; if (!body.name) throw new Error("Informe o nome."); if(f.id.value) await api(`clients?id=eq.${encodeURIComponent(f.id.value)}`,{method:"PATCH",body,prefer:"return=minimal"}); else await api("clients",{method:"POST",body,prefer:"return=minimal"}); clientDialog.close(); await loadClients(); renderClients(); } catch(err) { showErr(clientForm,err.message); } });
-  async function archiveClient(c) { if (!confirm(`Arquivar ${c.name}? O histórico de atendimentos será preservado.`)) return; try { await api(`clients?id=eq.${encodeURIComponent(c.id)}`,{method:"PATCH",body:{active:false},prefer:"return=minimal"}); await loadClients(); renderClients(); $("#client-history").hidden=true; } catch(err) { showMessage($("#app-message"),err.message,true); } }
+  let v11RemovingClient=false;
+  async function archiveClient(c) {
+    if(v11RemovingClient||!confirm(`Remover ${c.name}? Sem histórico, o cadastro será excluído definitivamente. Com histórico, será apenas arquivado.`))return;
+    const epoch=state.authEpoch; v11RemovingClient=true;
+    try {
+      const result=await api("rpc/agenda_remove_client",{method:"POST",body:{p_client_id:c.id,p_confirm:true}});
+      if(epoch!==state.authEpoch)return;
+      if(!["deleted","archived"].includes(result))throw new Error("Resultado não confirmado. Recarregue os clientes.");
+      await loadClients(); if(epoch!==state.authEpoch)return;
+      renderClients(); $("#client-history").hidden=true; $("#client-history").replaceChildren();
+      showMessage($("#app-message"),result==="deleted"?"Cadastro excluído.":"Cliente arquivada; histórico preservado.");
+    }catch(err){if(epoch===state.authEpoch)showMessage($("#app-message"),err.message,true);}
+    finally{v11RemovingClient=false;}
+  }
   async function showHistory(c) {
     try {
       const query=new URLSearchParams({select:"*",client_id:`eq.${c.id}`,order:"starts_at.desc"}); const items=await api(`calendar_entries?${query}`)||[]; const box=$("#client-history"); box.replaceChildren(); box.hidden=false; textNode(box,"h2",`Histórico · ${c.name}`,"subheading");
@@ -447,7 +947,8 @@
   entryDialog.addEventListener("close",()=>{if(state.session&&state.closeDate)setTimeout(()=>checkPendingClosing(),300);});
   closingDialog.addEventListener("close",()=>{if(state.session&&!state.closeDate)setTimeout(()=>checkPendingClosing(),250);});
 
-  $$(".close-dialog").forEach(b=>b.addEventListener("click",()=>b.closest("dialog").close()));
+  entryDialog.addEventListener("cancel",e=>{if(v11Saving||v11Booking||v11CorrectionRequest){e.preventDefault();showErr(entryForm,"Confira a operação pendente antes de fechar. Se necessário, recarregue e confira a agenda antes de reenviar.");}});
+  $$(".close-dialog").forEach(b=>b.addEventListener("click",()=>{const dialog=b.closest("dialog");if(dialog===entryDialog&&(v11Saving||v11Booking||v11CorrectionRequest)){showErr(entryForm,"Confira a operação pendente antes de fechar. Se necessário, recarregue e confira a agenda antes de reenviar.");return;}dialog.close();}));
   $("#quick-add").hidden=true;
   const initialDate=$("#finance-date"); initialDate.value=state.date;
   // This only prompts the admin about unresolved days; the database cron closes eligible days independently.
