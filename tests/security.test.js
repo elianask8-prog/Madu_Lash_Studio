@@ -55,7 +55,7 @@ test('PWA limits cache to static shell assets', () => {
   assert.match(sw, /allowed\.has\(url\.pathname\)/);
   assert.doesNotMatch(sw, /calendar_entries|clients\?|procedures\?|config\.js/);
   assert.match(sw, /skipWaiting\(\)/);
-  assert.match(sw, /madu-admin-shell-v3/);
+  assert.match(sw, /madu-admin-shell-v5/);
   assert.match(html, /rel="manifest" href="\.\/manifest\.webmanifest"/);
   assert.match(html, /apple-mobile-web-app-capable" content="yes"/);
   assert.match(html, /rel="apple-touch-icon" sizes="180x180" href="\.\/apple-touch-icon\.png"/);

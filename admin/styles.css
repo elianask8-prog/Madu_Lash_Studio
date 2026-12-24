@@ -29,3 +29,70 @@
   #settings-form button { justify-self:stretch; }
   .dialog :is(input,select,textarea),.login-panel input,.section-toolbar input { min-width:0; font-size:16px; }
 }
+
+
+/* Madu Lash Studio - Agenda v1.1 */
+
+.v11-panel {
+    padding: 16px;
+    border: 1px solid #d9b9b3;
+    border-radius: 14px;
+    background: #fff8f5;
+    min-width: 0;
+}
+
+.v11-panel h3 {
+    margin: 0 0 12px;
+    color: #4a3b36;
+    font-size: 1rem;
+}
+
+.v11-procedure-row {
+    display: grid;
+    grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;
+    align-items: end;
+    gap: 10px;
+    padding: 12px 0;
+    border-bottom: 1px solid #ead7d1;
+}
+
+.v11-procedure-row label {
+    min-width: 0;
+}
+
+.v11-procedure-row input,
+.v11-procedure-row select {
+    width: 100%;
+    min-width: 0;
+}
+
+#procedure-items-total {
+    margin-top: 14px;
+    font-weight: 600;
+}
+
+#add-procedure-item {
+    margin-top: 12px;
+}
+
+.v11-panel[hidden] {
+    display: none !important;
+}
+
+@media (max-width: 600px) {
+    .v11-procedure-row {
+        grid-template-columns: repeat(2,minmax(0,1fr));
+    }
+
+    .v11-procedure-row label:first-child {
+        grid-column: 1 / -1;
+    }
+
+    .v11-procedure-row button {
+        grid-column: 1 / -1;
+    }
+
+    .v11-panel {
+        padding: 12px;
+    }
+}
